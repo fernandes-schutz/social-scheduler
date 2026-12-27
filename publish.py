@@ -111,6 +111,62 @@ def publica_instagram(img_url, legenda):
     return r["id"]
 
 
+def envia_video(url, caminho):
+    """Manda o arquivo de video direto para a Meta, sem depender de link publico."""
+    with open(caminho, "rb") as f:
+        dados = f.read()
+    # O token da pagina vale para o Facebook; o do usuario do sistema, para o Instagram.
+    token = TOKEN if "ig-api-upload" in url else token_da_pagina()
+    req = urllib.request.Request(url, data=dados, method="POST", headers={
+        "Authorization": "OAuth " + token,
+        "offset": "0",
+        "file_size": str(len(dados)),
+        "Content-Type": "application/octet-stream",
+    })
+    with urllib.request.urlopen(req, timeout=300) as r:
+        resp = json.loads(r.read().decode("utf-8"))
+    if not resp.get("success"):
+        raise RuntimeError("envio do video falhou: %s" % resp)
+
+
+def espera_container(cid, tentativas):
+    for _ in range(tentativas):
+        st = get("/%s" % cid, {"fields": "status_code,status"})
+        if st.get("status_code") == "FINISHED":
+            return
+        if st.get("status_code") == "ERROR":
+            raise RuntimeError("container com erro: %s" % st.get("status"))
+        time.sleep(5)
+    raise RuntimeError("container nao ficou pronto a tempo")
+
+
+def publica_reel_instagram(caminho, legenda):
+    c = post("/%s/media" % IG_ID, {
+        "media_type": "REELS",
+        "upload_type": "resumable",
+        "share_to_feed": "true",
+        "caption": legenda,
+    })
+    envia_video(c["uri"], caminho)
+    espera_container(c["id"], 60)          # video demora mais que foto: ate 5 min
+    return post("/%s/media_publish" % IG_ID, {"creation_id": c["id"]})["id"]
+
+
+def publica_reel_facebook(caminho, legenda):
+    pagina = token_da_pagina()
+    c = post("/%s/video_reels" % PAGE_ID, {"upload_phase": "start"}, token=pagina)
+    envia_video(c["upload_url"], caminho)
+    r = post("/%s/video_reels" % PAGE_ID, {
+        "upload_phase": "finish",
+        "video_id": c["video_id"],
+        "video_state": "PUBLISHED",
+        "description": legenda,
+    }, token=pagina)
+    if not r.get("success"):
+        raise RuntimeError("publicacao do video falhou: %s" % r)
+    return c["video_id"]
+
+
 def publica_facebook(img_url, legenda):
     """Facebook aceita foto e texto numa chamada so."""
     r = post("/%s/photos" % PAGE_ID, {
@@ -173,7 +229,9 @@ def main():
             continue
 
         redes = [r.strip() for r in linha["redes"].lower().split("+")]
-        img = url_da_imagem(linha["imagem"].strip())
+        nome = linha["imagem"].strip()
+        video = nome.lower().endswith(".mp4")
+        alvo = os.path.join("posts", nome) if video else url_da_imagem(nome)
         legenda = linha["legenda"]
 
         for rede in redes:
@@ -187,9 +245,9 @@ def main():
 
             try:
                 if rede == "ig":
-                    ident = publica_instagram(img, legenda)
+                    ident = (publica_reel_instagram if video else publica_instagram)(alvo, legenda)
                 elif rede == "fb":
-                    ident = publica_facebook(img, legenda)
+                    ident = (publica_reel_facebook if video else publica_facebook)(alvo, legenda)
                 else:
                     print("rede desconhecida: %s" % rede)
                     continue
